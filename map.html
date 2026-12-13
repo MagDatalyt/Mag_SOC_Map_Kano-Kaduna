@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOC Map - Kano & Kaduna</title>
+
+    <!-- Load Leaflet (Map Library) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <!-- Load PapaParse (CSV Reader) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: Arial, sans-serif;
+            display: flex;
+            height: 100vh;
+            height: 100dvh; /* correct height on mobile browsers */
+            overflow: hidden;
+        }
+
+        /* ---------- SIDEBAR (desktop default) ---------- */
+        #sidebar {
+            width: 320px;
+            background: #f8f9fa;
+            padding: 20px;
+            border-right: 2px solid #ddd;
+            overflow-y: auto;
+            box-shadow: 2px 0 5px rgba(0,0,0,0.1);
+            z-index: 1000;
+            flex-shrink: 0;
+        }
+
+        h2 { margin-top: 0; color: #2c3e50; font-size: 20px; }
+        .filter-group { margin-bottom: 15px; }
+        label { display: block; font-weight: bold; margin-bottom: 5px; color: #34495e; }
+
+        select, input {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-size: 16px; /* stops iOS auto-zoom on focus */
+        }
+
+        .legend {
+            margin-top: 25px;
+            background: white;
+            padding: 15px;
+            border-radius: 6px;
+            border: 1px solid #ddd;
+        }
+        .legend-item { display: flex; align-items: center; margin-bottom: 8px; font-size: 14px; }
+        .color-box {
+            width: 16px; height: 16px; border-radius: 50%;
+            margin-right: 10px; border: 1px solid #333; flex-shrink: 0;
+        }
+
+        /* ---------- MAP ---------- */
+        #map { flex-grow: 1; height: 100%; z-index: 1; }
+
+        .popup-content { font-size: 13px; max-width: 280px; }
+        .popup-title { font-weight: bold; font-size: 15px; margin-bottom: 5px; }
+        .popup-rec { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eee; }
+
+        /* ---------- MOBILE TOGGLE BUTTON (hidden on desktop) ---------- */
+        #toggleBtn {
+            display: none;
+            position: fixed;
+            top: 12px; left: 12px;
+            z-index: 2000;
+            background: #2c3e50;
+            color: #fff;
+            border: none;
+            border-radius: 6px;
+            padding: 10px 14px;
+            font-size: 16px;
+            cursor: pointer;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+        }
+
+        /* Dim background behind the open sidebar on mobile */
+        #overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.4);
+            z-index: 999;
+        }
+        #overlay.active { display: block; }
+
+        /* ---------- MOBILE LAYOUT ---------- */
+        @media (max-width: 768px) {
+            body { flex-direction: column; }
+
+            #toggleBtn { display: block; }
+
+            /* Slide sidebar off-canvas */
+            #sidebar {
+                position: fixed;
+                top: 0; left: 0;
+                height: 100dvh;
+                width: 85vw;
+                max-width: 320px;
+                padding-top: 60px; /* leave room for the toggle button */
+                transform: translateX(-100%);
+                transition: transform 0.25s ease-in-out;
+                box-shadow: 4px 0 12px rgba(0,0,0,0.25);
+            }
+            #sidebar.open { transform: translateX(0); }
+
+            #map { height: 100dvh; width: 100%; }
+
+            /* Slightly larger popup text on touch screens */
+            .popup-content { font-size: 14px; max-width: 240px; }
+            .popup-title { font-size: 16px; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Mobile: button to open the filter panel -->
+    <button id="toggleBtn" aria-label="Toggle filters">☰ Filters</button>
+    <div id="overlay"></div>
+
+    <div id="sidebar">
+        <h2>🌱 SOC Management Map</h2>
+        <p style="font-size: 13px; color: #555;">
+            Tap any dot on the map to see measured SOC and recommendations.
+        </p>
+
+        <div class="filter-group">
+            <label for="stateFilter">Filter by State</label>
+            <select id="stateFilter" onchange="updateLGAOptions(); filterMap();">
+                <option value="All">All States</option>
+            </select>
+        </div>
+
+        <div class="filter-group">
+            <label for="lgaFilter">Filter by LGA</label>
+            <select id="lgaFilter" onchange="filterMap();">
+                <option value="All">All LGAs</option>
+            </select>
+        </div>
+
+        <div class="filter-group">
+            <label for="socFilter">Filter by SOC Class</label>
+            <select id="socFilter" onchange="filterMap();">
+                <option value="All">All Classes</option>
+                <option value="Severely Degraded">Severely Degraded (&lt; 0.5%)</option>
+                <option value="Medium Carbon">Medium Carbon (0.5 - 1.2%)</option>
+                <option value="High Carbon">High Carbon (&gt; 1.2%)</option>
+            </select>
+        </div>
+
+        <div class="legend">
+            <strong>SOC Level</strong><br><br>
+            <div class="legend-item"><div class="color-box" style="background:#d73027;"></div> Severely Degraded (&lt; 0.5%)</div>
+            <div class="legend-item"><div class="color-box" style="background:#fc8d59;"></div> Medium Carbon (0.5 - 1.2%)</div>
+            <div class="legend-item"><div class="color-box" style="background:#1a9850;"></div> High Carbon (≥ 1.2%)</div>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <script>
+        /* ---------- MAP SETUP ---------- */
+        var map = L.map('map').setView([11.3, 8.1], 8);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap'
+        }).addTo(map);
+
+        var allData = [];
+        var mapMarkers = [];
+
+        function getSOCStyle(soc) {
+            if (soc < 0.5) return {
+                zone: 'Severely Degraded',
+                color: '#d73027',
+                rec: "<b>🔴 Immediate intervention:</b><br>- Conservation agriculture<br>- Apply compost (5-10 t/ha)<br>- Agroforestry"
+            };
+            if (soc < 1.2) return {
+                zone: 'Medium Carbon',
+                color: '#fc8d59',
+                rec: "<b>🟠 Restoration:</b><br>- Cover cropping<br>- Reduce tillage<br>- Apply biochar"
+            };
+            return {
+                zone: 'High Carbon',
+                color: '#1a9850',
+                rec: "<b>🌲 Protection:</b><br>- No land conversion<br>- Maintain practices<br>- Carbon credits"
+            };
+        }
+
+        var csvURL = "https://raw.githubusercontent.com/MagDatalyt/Mag_SOC_Map_Kano-Kaduna/main/Kano_Kaduna_Environmental_Covariates_2018_2024%20(1).csv";
+
+        Papa.parse(csvURL, {
+            download: true,
+            header: true,
+            skipEmptyLines: true,
+            complete: function(results) {
+                allData = results.data;
+                initFilters();
+                filterMap();
+            }
+        });
+
+        function initFilters() {
+            var states = new Set();
+            allData.forEach(function(row) {
+                var s = row.State || row.state || row.STATE || row[' State'];
+                if (s && s.trim() !== "") states.add(s.trim());
+            });
+            var stateSelect = document.getElementById("stateFilter");
+            Array.from(states).sort().forEach(function(state) {
+                var opt = document.createElement("option");
+                opt.value = state;
+                opt.innerHTML = state;
+                stateSelect.appendChild(opt);
+            });
+        }
+
+        function updateLGAOptions() {
+            var selectedState = document.getElementById("stateFilter").value;
+            var lgaSelect = document.getElementById("lgaFilter");
+            lgaSelect.innerHTML = '<option value="All">All LGAs</option>';
+
+            var lgas = new Set();
+            allData.forEach(function(row) {
+                var s = row.State || row.state || row.STATE || row[' State'];
+                var l = row.LGA || row.lga || row[' LGA'];
+
+                if ((selectedState === "All" || s === selectedState) && l && l.trim() !== "") {
+                    lgas.add(l.trim());
+                }
+            });
+
+            Array.from(lgas).sort().forEach(function(lga) {
+                var opt = document.createElement("option");
+                opt.value = lga;
+                opt.innerHTML = lga;
+                lgaSelect.appendChild(opt);
+            });
+        }
+
+        function filterMap() {
+            var state = document.getElementById("stateFilter").value;
+            var lga = document.getElementById("lgaFilter").value;
+            var socClass = document.getElementById("socFilter").value;
+
+            mapMarkers.forEach(function(m) { map.removeLayer(m); });
+            mapMarkers = [];
+
+            var mobileMarkerRadius = window.innerWidth <= 768 ? 7 : 5;
+
+            allData.forEach(function(row) {
+                var lat = parseFloat(row.Lat);
+                var lon = parseFloat(row.Long);
+                var soc = parseFloat(row.SOC);
+
+                if (isNaN(lat) || isNaN(lon) || isNaN(soc)) return;
+
+                var socInfo = getSOCStyle(soc);
+
+                var s = row.State || row.state || row.STATE || row[' State'];
+                var l = row.LGA || row.lga || row[' LGA'];
+
+                if (state !== "All" && s !== state) return;
+                if (lga !== "All" && l !== lga) return;
+                if (socClass !== "All" && socInfo.zone !== socClass) return;
+
+                var popupHTML = `
+                    <div class="popup-content">
+                        <div class="popup-title" style="color:${socInfo.color}">${socInfo.zone}</div>
+                        <b>SOC:</b> ${soc.toFixed(2)} %<br>
+                        <div class="popup-rec">${socInfo.rec}</div>
+                    </div>
+                `;
+
+                var marker = L.circleMarker([lat, lon], {
+                    radius: mobileMarkerRadius,
+                    fillColor: socInfo.color,
+                    color: "#000",
+                    weight: 0.5,
+                    opacity: 1,
+                    fillOpacity: 0.85
+                }).bindPopup(popupHTML);
+
+                marker.addTo(map);
+                mapMarkers.push(marker);
+            });
+        }
+
+        /* ---------- MOBILE SIDEBAR TOGGLE ---------- */
+        var toggleBtn = document.getElementById('toggleBtn');
+        var sidebar   = document.getElementById('sidebar');
+        var overlay   = document.getElementById('overlay');
+
+        function openSidebar() {
+            sidebar.classList.add('open');
+            overlay.classList.add('active');
+        }
+        function closeSidebar() {
+            sidebar.classList.remove('open');
+            overlay.classList.remove('active');
+            // Let the CSS transition finish, then fix Leaflet's tile size
+            setTimeout(function() { map.invalidateSize(); }, 300);
+        }
+
+        toggleBtn.addEventListener('click', function() {
+            if (sidebar.classList.contains('open')) closeSidebar();
+            else openSidebar();
+        });
+
+        overlay.addEventListener('click', closeSidebar);
+
+        // Auto-close the sidebar after picking a filter (mobile only)
+        document.querySelectorAll('#sidebar select').forEach(function(sel) {
+            sel.addEventListener('change', function() {
+                if (window.innerWidth <= 768) closeSidebar();
+            });
+        });
+
+        // Keep map tiles correct on resize / orientation change
+        window.addEventListener('resize', function() {
+            map.invalidateSize();
+        });
+    </script>
+</body>
+</html>
